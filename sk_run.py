@@ -204,7 +204,13 @@ def run(config_path, quiet):
                     raise ValueError('output %r would overwrite input %r' % (output, source))
 
     # Add each field's dispersion data to the dataset
+    seen = set()
     for dataset in datasetsNames:
+        info = os.stat(dataset)
+        identity = (info.st_dev, info.st_ino)
+        if identity in seen:
+            raise ValueError('duplicate dataset: %r' % dataset)
+        seen.add(identity)
         m2.dataset.addField(dataset)
 
     exchange = conf['exchange']  # 'fast', 'slow' or 'undefined'

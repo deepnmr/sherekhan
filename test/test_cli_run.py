@@ -104,6 +104,15 @@ def test_overflowing_number_is_invalid_config():
         assert 'Traceback' not in r.stdout + r.stderr
 
 
+def test_duplicate_dataset_alias_is_not_double_counted():
+    with tempfile.TemporaryDirectory() as d:
+        alias = os.path.join(os.path.dirname(DATA), '.', os.path.basename(DATA))
+        conf = _write_conf(d, _base_conf(datasets=[DATA, alias]))
+        result = _run([conf], d)
+        assert result.returncode == 1 and 'duplicate dataset' in result.stderr
+        assert not os.path.exists(os.path.join(d, 'cli_case.log'))
+
+
 def test_output_link_cannot_overwrite_dataset():
     with tempfile.TemporaryDirectory() as d:
         data = os.path.join(d, 'copy.dat')
