@@ -104,6 +104,15 @@ def test_overflowing_number_is_invalid_config():
         assert 'Traceback' not in r.stdout + r.stderr
 
 
+def test_conflicting_flags_do_not_silently_disable_residue():
+    with tempfile.TemporaryDirectory() as d:
+        conf = _base_conf()
+        conf['residues'].append({'name': 'K1f', 'flag': 'off'})
+        result = _run([_write_conf(d, conf)], d)
+        assert result.returncode == 1 and 'conflicting flags' in result.stderr
+        assert 'K1f' in result.stderr and not result.stdout
+
+
 def test_duplicate_dataset_alias_is_not_double_counted():
     with tempfile.TemporaryDirectory() as d:
         alias = os.path.join(os.path.dirname(DATA), '.', os.path.basename(DATA))

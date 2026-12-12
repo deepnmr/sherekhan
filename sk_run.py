@@ -149,12 +149,17 @@ def _check_config(conf, path):
     residues = conf.get('residues')
     if not isinstance(residues, list):
         fail('"residues" must be a list')
+    residue_flags = {}
     for i, rsd in enumerate(residues):
         if not isinstance(rsd, dict) or not isinstance(rsd.get('name'), str):
             fail('"residues[%d]" must be an object with a string "name"' % i)
         if rsd.get('flag') not in FLAGS:
             fail('"residues[%d].flag" must be "on" or "off" (got %s)'
                  % (i, json.dumps(rsd.get('flag'))))
+        label = rsd['name']
+        if label in residue_flags and residue_flags[label] != rsd['flag']:
+            fail('conflicting flags for residue %r at residues[%d]' % (label, i))
+        residue_flags[label] = rsd['flag']
 
     for key in ('compare_aic', 'jackknife'):
         if key in conf and not isinstance(conf[key], bool):
