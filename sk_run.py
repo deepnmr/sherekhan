@@ -194,11 +194,18 @@ def run(config_path, quiet):
     print('********')
 
     projectName   = conf['Project Name']  # base name for output files
-    datasetsNames = conf['datasets']      # list of .dat file paths
+    datasetsNames = [_resolve_dataset(d, conf_dir) for d in conf['datasets']]
+
+    # Compare actual files so links cannot redirect a report onto an input.
+    for output in (projectName + '.log', projectName + '.pdf'):
+        if os.path.exists(output):
+            for source in [config_path, *datasetsNames]:
+                if os.path.samefile(output, source):
+                    raise ValueError('output %r would overwrite input %r' % (output, source))
 
     # Add each field's dispersion data to the dataset
     for dataset in datasetsNames:
-        m2.dataset.addField(_resolve_dataset(dataset, conf_dir))
+        m2.dataset.addField(dataset)
 
     exchange = conf['exchange']  # 'fast', 'slow' or 'undefined'
     model    = conf['model']     # 'Matrix', 'London', or 'Meiboom'

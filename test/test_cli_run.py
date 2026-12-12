@@ -104,6 +104,21 @@ def test_overflowing_number_is_invalid_config():
         assert 'Traceback' not in r.stdout + r.stderr
 
 
+def test_output_link_cannot_overwrite_dataset():
+    with tempfile.TemporaryDirectory() as d:
+        data = os.path.join(d, 'copy.dat')
+        with open(DATA, 'rb') as src, open(data, 'wb') as dst:
+            original = src.read()
+            dst.write(original)
+        os.link(data, os.path.join(d, 'cli_case.pdf'))
+        conf = _write_conf(d, _base_conf(datasets=[data]))
+        result = _run([conf], d)
+        assert result.returncode == 1 and 'overwrite' in result.stderr
+        with open(data, 'rb') as src:
+            assert src.read() == original
+        assert not os.path.exists(os.path.join(d, 'cli_case.log'))
+
+
 def test_missing_output_directory_fails_before_fitting():
     conf = _base_conf(**{'Project Name': 'no_such_dir/run'})
     with tempfile.TemporaryDirectory() as d:
