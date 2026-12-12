@@ -106,8 +106,7 @@ def test_overflowing_number_is_invalid_config():
 
 def test_conflicting_flags_do_not_silently_disable_residue():
     with tempfile.TemporaryDirectory() as d:
-        conf = _base_conf()
-        conf['residues'].append({'name': 'K1f', 'flag': 'off'})
+        conf = _base_conf(residues=[{'name': 'K1f', 'flag': flag} for flag in ('on', 'off')])
         result = _run([_write_conf(d, conf)], d)
         assert result.returncode == 1 and 'conflicting flags' in result.stderr
         assert 'K1f' in result.stderr and not result.stdout
@@ -127,7 +126,8 @@ def test_output_link_cannot_overwrite_dataset():
         data = os.path.join(d, 'copy.dat')
         with open(DATA, 'rb') as src, open(data, 'wb') as dst:
             original = src.read()
-            dst.write(original)
+            written = dst.write(original)
+            assert written == len(original)
         os.link(data, os.path.join(d, 'cli_case.pdf'))
         conf = _write_conf(d, _base_conf(datasets=[data]))
         result = _run([conf], d)

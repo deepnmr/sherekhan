@@ -149,14 +149,14 @@ def _check_config(conf, path):
     residues = conf.get('residues')
     if not isinstance(residues, list):
         fail('"residues" must be a list')
-    residue_flags = {}
+    residue_flags: dict[str, str] = {}
     for i, rsd in enumerate(residues):
         if not isinstance(rsd, dict) or not isinstance(rsd.get('name'), str):
             fail('"residues[%d]" must be an object with a string "name"' % i)
         if rsd.get('flag') not in FLAGS:
             fail('"residues[%d].flag" must be "on" or "off" (got %s)'
                  % (i, json.dumps(rsd.get('flag'))))
-        label = rsd['name']
+        label: str = rsd['name']
         if label in residue_flags and residue_flags[label] != rsd['flag']:
             fail('conflicting flags for residue %r at residues[%d]' % (label, i))
         residue_flags[label] = rsd['flag']
@@ -166,7 +166,7 @@ def _check_config(conf, path):
             fail('"%s" must be true or false' % key)
 
 
-def _resolve_dataset(dataset, conf_dir):
+def _resolve_dataset(dataset: str, conf_dir: str) -> str:
     """Return the first existing path: as given (CWD), then relative to the config."""
     for candidate in (dataset, os.path.join(conf_dir, dataset)):
         if os.path.exists(candidate):
@@ -174,7 +174,7 @@ def _resolve_dataset(dataset, conf_dir):
     raise ValueError('dataset not found: %s' % dataset)
 
 
-def run(config_path, quiet):
+def run(config_path: str, quiet: bool):
     """Run the fit described by config_path. Raises on any input error."""
     with open(config_path) as configFile:
         try:
@@ -198,8 +198,9 @@ def run(config_path, quiet):
     stdout.write(m2.programName)
     print('********')
 
-    projectName   = conf['Project Name']  # base name for output files
-    datasetsNames = [_resolve_dataset(d, conf_dir) for d in conf['datasets']]
+    projectName: str = conf['Project Name']  # base name for output files
+    paths: list[str] = conf['datasets']
+    datasetsNames = [_resolve_dataset(d, conf_dir) for d in paths]
 
     # Compare actual files so links cannot redirect a report onto an input.
     for output in (projectName + '.log', projectName + '.pdf'):
@@ -209,7 +210,7 @@ def run(config_path, quiet):
                     raise ValueError('output %r would overwrite input %r' % (output, source))
 
     # Add each field's dispersion data to the dataset
-    seen = set()
+    seen: set[tuple[int, int]] = set()
     for dataset in datasetsNames:
         info = os.stat(dataset)
         identity = (info.st_dev, info.st_ino)
