@@ -104,6 +104,39 @@ def test_overflowing_number_is_invalid_config():
         assert 'Traceback' not in r.stdout + r.stderr
 
 
+def test_conflicting_flags_do_not_silently_disable_residue():
+    with tempfile.TemporaryDirectory() as d:
+        conf = _base_conf(residues=[{'name': 'K1f', 'flag': flag} for flag in ('on', 'off')])
+        result = _run([_write_conf(d, conf)], d)
+        assert result.returncode == 1 and 'conflicting flags' in result.stderr
+        assert 'K1f' in result.stderr and not result.stdout
+
+
+def test_duplicate_dataset_alias_is_not_double_counted():
+    with tempfile.TemporaryDirectory() as d:
+        alias = os.path.join(os.path.dirname(DATA), '.', os.path.basename(DATA))
+        conf = _write_conf(d, _base_conf(datasets=[DATA, alias]))
+        result = _run([conf], d)
+        assert result.returncode == 1 and 'duplicate dataset' in result.stderr
+        assert not os.path.exists(os.path.join(d, 'cli_case.log'))
+
+
+def test_output_link_cannot_overwrite_dataset():
+    with tempfile.TemporaryDirectory() as d:
+        data = os.path.join(d, 'copy.dat')
+        with open(DATA, 'rb') as src, open(data, 'wb') as dst:
+            original = src.read()
+            written = dst.write(original)
+            assert written == len(original)
+        os.link(data, os.path.join(d, 'cli_case.pdf'))
+        conf = _write_conf(d, _base_conf(datasets=[data]))
+        result = _run([conf], d)
+        assert result.returncode == 1 and 'overwrite' in result.stderr
+        with open(data, 'rb') as src:
+            assert src.read() == original
+        assert not os.path.exists(os.path.join(d, 'cli_case.log'))
+
+
 def test_missing_output_directory_fails_before_fitting():
     conf = _base_conf(**{'Project Name': 'no_such_dir/run'})
     with tempfile.TemporaryDirectory() as d:
