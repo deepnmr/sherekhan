@@ -2,7 +2,21 @@
 
 ## Unreleased
 
+### Added
+- `excluded: true` in the final JSON records of residues that are switched off: their phi/csd, `r20` and `r2_clc` are starting guesses, not fitted values.
+- `influence_z` in each `jackknife.per_residue[]` entry, the number behind `influential`.
+- A one-line warning on stderr when a global, leave-one-out or individual fit ends with a clearly bad chi2 (chi2/dof > 2 with a probability below 0.1%).
+
+### Changed
+- `influential` (and the `*` in the log) uses a new rule. The old one, a shift above 2 jackknife SE, could practically never fire, because the SE contains the shift itself. The shift is now compared with the shift expected from noise: `influence_z > 3`. The `|z|` column of the log shows this value.
+- Fits are repeated from several starting points, also with `init.mode: "values"`. The original solution is kept unless another one is clearly better.
+
 ### Fixed
+- Fits, mostly with `London`, could end in a wrong local minimum without notice, stop with `Array must not contain infs or NaNs`, or diverge from `init.csd: 0`.
+- Two data files at the same field were both printed under each field in the `Dataset(s)` part of the log, and their R2_0 columns were repeated.
+- `sk-prepare` reports data whose tcp*nu_cpmg is not an integer instead of writing a config that `sk-run` refuses.
+- `CPMG_model.chi2` after `fit()` is the value at the solution, not at the optimizer's last trial.
+- A config nested too deeply is one error line instead of a `RecursionError` traceback.
 - The starting point of a fit no longer depends on the order of the data rows. The starting R2_0 came from the last row instead of the highest `nu_cpmg`, so files listed from high to low frequency could converge to a wrong kex or fail.
 - A residue with too few points for its own fit no longer aborts `compare_aic` after the global fit. Its individual-fit values are `null` and a warning names it.
 - The jackknife is skipped with a message, instead of aborting the run, when removing one residue leaves fewer points than parameters.

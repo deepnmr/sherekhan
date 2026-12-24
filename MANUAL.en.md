@@ -81,7 +81,7 @@ Key fields:
 Review checklist:
 - Confirm residues to analyze are `flag: "on"`; set obvious noise residues to `"off"`.
 - Confirm `compare_aic`/`jackknife` are on (the key verdict/validation output).
-- If you know initial values, use `init.mode: "values"` to skip the grid search. Example:
+- If you know initial values, set them with `init.mode: "values"`. Other starting points are still tried. Example:
   ```json
   "init": {"mode": "values", "kex": 1000.0, "pB": 0.02, "csd": 2.5}
   ```
@@ -172,10 +172,11 @@ jackknife std error (kex):          67.180
 relative std error:                  5.92%
 ---
  resId      kex(-res)      delta_kex        |z|
-   R1        1166.713        -31.818       0.47
-   R4        1179.261        -44.366       0.66
+   R1        1166.713        -31.818       0.96
+   R4        1179.261        -44.366       0.74
 ---
-(* = influential: dropping this residue shifts kex by > 2 jackknife SE)
+|z| = |delta_kex| / (shift expected from noise when the residue is dropped)
+(* = influential: |z| > 3)
 ```
 
 Drop each residue in turn and refit globally → track the change in the shared kex.
@@ -183,12 +184,12 @@ Drop each residue in turn and refit globally → track the change in the shared 
 - **Small relative SE** (e.g. < a few %) + no `*`-flagged residue → **robust global fit**; no
   single residue dominates kex.
 - **Large relative SE** (e.g. > 15–20%) → unstable kex; a sign of kex disagreement among residues.
-- `delta_kex` = kex_full − kex(that residue removed). `|delta_kex| > 2 SE` is flagged `*` →
-  influential residue.
+- `delta_kex` = kex_full − kex(that residue removed). `|z|` divides it by the shift that noise alone
+  would cause (formula in [USAGE.en.md](USAGE.en.md)). `|z| > 3` is flagged `*` → influential residue.
 
-> Note: a single strong outlier inflates the SE itself, which can **mask** the `*` flag
-> (single-deletion jackknife breakdown point = 1). In that case `z(kex)`/`chi2_glob` in §6 are
-> more sensitive. Relative SE remains a valid overall-stability indicator.
+> Note: on consistent data about 1–2% of residues are flagged by chance, so check a lone `*` just above
+> 3 against `z(kex)`/`chi2_glob` in §6. When the data split into groups with different kex (§8-B),
+> most residues are flagged. With only 2 active residues the flag can't tell which one is the outlier.
 
 ---
 
@@ -289,7 +290,8 @@ Labelled JSON blocks on `sk-run` stdout:
   compatibility. Read "the line after the last `#####`" to be safe (`split('#####')[-1]`).
 - If `compare_aic`/`jackknife` are off, those blocks are not emitted.
 - Before these blocks stdout carries the banner, progress lines (hidden by `--quiet`), the log text and `Calculations finished successfully.` Errors give exit 1 and one `sk-run: error: ...` line on stderr; see [USAGE.en.md](USAGE.en.md#cli-reference).
-- `jackknife.per_residue[].influential` is a per-residue boolean: `true` when `se > 0` and `|delta_kex| > 2*se`. It's the same rule as the `*` in the log.
+- `jackknife.per_residue[].influential` is a per-residue boolean: `true` when `influence_z > 3`. It's the same rule as the `*` in the log.
+- Records of a switched-off residue have `"excluded": true`; their values are starting guesses, not fitted values.
 
 ---
 
@@ -341,8 +343,9 @@ Heterogeneity diagnosis (when the whole dataset is individual):
 | `Two or more fields strengths are necessary for alpha calculation` | Only 1 field → no comparison/alpha. Need field ≥ 2 data. |
 | `Jackknife skipped: need at least 2 active residues.` | Fewer than 2 active residues. Jackknife needs ≥ 2. |
 | `covariance matrix is None` warning | Singular / under-constrained fit. Stds shown as 0. Check initial values, model, data. |
-| `n is not an integer` | tcp × nu_CPMG is not an integer. Check the tcp/frequencies in the `.dat`. |
-| Matrix model is slow | Jackknife does N refits. For big data use Meiboom/London or `init.mode: values` to speed up. |
+| `tcp*nu_cpmg = ... is not a positive integer` | tcp × nu_CPMG is not an integer. Check the tcp/frequencies in the `.dat`. |
+| `Warning: poor fit` on stderr | chi2/dof is clearly too high. The residues may not share one kex (§6, §8), the model may be wrong, or `Esd(R2)` may be too small. |
+| Matrix model is slow | Jackknife does N refits. For big data use Meiboom, or turn off `jackknife`/`compare_aic` while exploring. |
 | Whole dataset is individual, cause unclear | Use the §8 procedure: suspect residues with large `z(kex)`/`chi2_glob` as outliers → exclude and re-verify. |
 
 ---
@@ -350,10 +353,10 @@ Heterogeneity diagnosis (when the whole dataset is individual):
 ## 13. Known limitations
 
 - Matrix R2eff uses the magnitude `real(log(signal))`, so a phase in the signal is ignored.
-- The fit is unbounded `leastsq`: there are no parameter bounds.
+- The fit is unbounded `leastsq`, repeated from a grid of starting points. Two minima whose chi2 differ by less than about 10 times chi2/dof can't be told apart; the one nearest the first start is kept. When the dispersion is smaller than the noise, kex can end anywhere.
 - The per-residue AICc verdict is a heuristic, not a formal test.
 - `z(kex)` divides by the individual-fit SE only.
-- The jackknife `*` flag can't trigger when the full-fit value equals the mean of the leave-one-out values.
+- The jackknife `*` flag relies on `Esd(R2)`: errors that are too large hide influential residues.
 - Derived uncertainties (kex, pB, phi) now propagate the fit covariance, so `phiStdDev` differs slightly from 1.2.x.
 
 ## 14. Citation

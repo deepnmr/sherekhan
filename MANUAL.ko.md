@@ -77,7 +77,7 @@ sk-prepare f60.dat f90.dat > run.conf
 검토 포인트:
 - 분석할 잔기는 `flag: "on"`인지 확인. 명백한 잡음 잔기는 `"off"`.
 - `compare_aic`/`jackknife`가 켜져 있는지 확인 (판정·검증의 핵심 출력).
-- 초기값을 알면 `init.mode: "values"`로 그리드 탐색을 건너뛰어 빠르게. 예:
+- 초기값을 알면 `init.mode: "values"`로 지정한다. 다른 시작점도 함께 시도한다. 예:
   ```json
   "init": {"mode": "values", "kex": 1000.0, "pB": 0.02, "csd": 2.5}
   ```
@@ -165,10 +165,11 @@ jackknife std error (kex):          67.180
 relative std error:                  5.92%
 ---
  resId      kex(-res)      delta_kex        |z|
-   R1        1166.713        -31.818       0.47
-   R4        1179.261        -44.366       0.66
+   R1        1166.713        -31.818       0.96
+   R4        1179.261        -44.366       0.74
 ---
-(* = influential: dropping this residue shifts kex by > 2 jackknife SE)
+|z| = |delta_kex| / (shift expected from noise when the residue is dropped)
+(* = influential: |z| > 3)
 ```
 
 각 잔기를 하나씩 빼고 전역 재적합 → 공유 kex 변화 추적.
@@ -176,11 +177,12 @@ relative std error:                  5.92%
 - **relative SE** 작음(예: < 몇 %) + `*` 플래그 잔기 없음 → **global fit 견고**. 어느 한 잔기도
   kex를 지배하지 않음.
 - **relative SE 큼** (예: > 15–20%) → kex가 불안정. 잔기 간 kex 불일치 신호.
-- `delta_kex` = kex_full − kex(그 잔기 제외). `|delta_kex| > 2 SE`면 `*`로 표시 → 영향력 큰 잔기.
+- `delta_kex` = kex_full − kex(그 잔기 제외). `|z|`는 이 값을 잡음만으로 예상되는 이동으로 나눈 것이다
+  (식은 [USAGE.md](USAGE.md)). `|z| > 3`이면 `*`로 표시 → 영향력 큰 잔기.
 
-> 주의: 강한 outlier가 **하나** 있으면 그 outlier가 SE 자체를 부풀려 `*` 플래그가 가려질 수
-> 있다(single-deletion 잭나이프 breakdown point = 1). 이 경우 §6의 `z(kex)`·`chi2_glob`이 더
-> 민감하다. relative SE는 전반적 안정성 지표로 여전히 유효.
+> 주의: 균질한 데이터에서도 잔기의 약 1–2%는 우연히 표시된다. 3을 조금 넘는 `*` 하나는 §6의
+> `z(kex)`·`chi2_glob`과 함께 확인한다. 데이터가 kex가 다른 그룹으로 나뉘면(§8-B) 대부분의 잔기가
+> 표시된다. 활성 잔기가 2개뿐이면 어느 쪽이 outlier인지 이 표시로 구분할 수 없다.
 
 ---
 
@@ -277,7 +279,8 @@ individual   chi2=    87.57  AICc=   165.99
   프로그램은 "마지막 `#####` 뒤 줄"을 읽어야 안전(`split('#####')[-1]`).
 - `compare_aic`/`jackknife`가 꺼져 있으면 해당 블록은 출력되지 않는다.
 - 이 블록들 앞에는 배너, 진행 줄(`--quiet`이면 생략), 로그 텍스트, `Calculations finished successfully.`가 나온다. 오류는 종료 코드 1과 stderr의 `sk-run: error: ...` 한 줄. [USAGE.md](USAGE.md#cli-레퍼런스) 참고.
-- `jackknife.per_residue[].influential`은 잔기별 boolean이다. `se > 0`이고 `|delta_kex| > 2*se`이면 `true`. 로그의 `*`와 같은 규칙이다.
+- `jackknife.per_residue[].influential`은 잔기별 boolean이다. `influence_z > 3`이면 `true`. 로그의 `*`와 같은 규칙이다.
+- 꺼 둔 잔기의 레코드에는 `"excluded": true`가 있다. 이 값들은 피팅 결과가 아니라 시작 추정값이다.
 
 ---
 
@@ -328,8 +331,9 @@ bash demo/multi/run_multi.sh   # N개 individual (m1..m4), K개 global 그룹 (g
 | `Two or more fields strengths are necessary for alpha calculation` | field 1개 → 비교/알파 불가. field ≥ 2 데이터 필요. |
 | `Jackknife skipped: need at least 2 active residues.` | 활성 잔기 < 2. 잭나이프는 2개 이상 필요. |
 | `covariance matrix is None` 경고 | fit이 singular/부족 제약. std 0으로 표시. 초기값·모델·데이터 점검. |
-| `n is not an integer` | tcp × nu_CPMG가 정수 아님. `.dat`의 tcp/주파수 확인. |
-| Matrix 모델이 느림 | 잭나이프는 N회 재적합. 큰 데이터는 Meiboom/London 또는 `init.mode: values`로 가속. |
+| `tcp*nu_cpmg = ... is not a positive integer` | tcp × nu_CPMG가 정수 아님. `.dat`의 tcp/주파수 확인. |
+| stderr의 `Warning: poor fit` | chi2/dof가 분명히 너무 크다. 잔기들이 kex를 공유하지 않거나(§6, §8), 모델이 맞지 않거나, `Esd(R2)`가 너무 작을 수 있다. |
+| Matrix 모델이 느림 | 잭나이프는 N회 재적합. 큰 데이터는 Meiboom을 쓰거나, 탐색 중에는 `jackknife`/`compare_aic`를 끈다. |
 | 전체 individual인데 원인 불명 | §8 절차로 `z(kex)`/`chi2_glob` 큰 잔기 outlier 의심 → 제외 재검증. |
 
 ---
@@ -337,10 +341,10 @@ bash demo/multi/run_multi.sh   # N개 individual (m1..m4), K개 global 그룹 (g
 ## 13. 알려진 한계
 
 - Matrix R2eff는 크기 `real(log(signal))`을 쓰므로 signal의 위상은 무시된다.
-- fit은 제약 없는 `leastsq`다. 파라미터 범위 제한이 없다.
+- fit은 제약 없는 `leastsq`를 격자의 여러 시작점에서 반복한 것이다. chi2 차이가 chi2/dof의 약 10배보다 작은 두 최소점은 구분할 수 없어 첫 시작점의 해를 유지한다. 분산 곡선의 변화가 잡음보다 작으면 kex는 어떤 값으로도 끝날 수 있다.
 - 잔기별 AICc 판정은 휴리스틱이며 정식 검정이 아니다.
 - `z(kex)`는 individual fit SE로만 나눈다.
-- 전체 fit 값이 leave-one-out 평균과 같으면 잭나이프 `*` 표시는 나올 수 없다.
+- 잭나이프 `*` 표시는 `Esd(R2)`에 의존한다. 오차를 너무 크게 잡으면 영향력 큰 잔기가 가려진다.
 - 유도 불확도(kex, pB, phi)가 이제 fit 공분산을 반영하므로 `phiStdDev`는 1.2.x와 조금 다르다.
 
 ## 14. 인용

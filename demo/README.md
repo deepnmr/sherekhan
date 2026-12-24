@@ -33,9 +33,7 @@ fit. This is a correct diagnosis that the single-`kex` model is inappropriate,
 not a tool failure. The tool pinpoints the culprit — R5's `z(kex)` and
 `chi2_global` dwarf the others (~3x and ~16x) — and removing R5 restores a
 clean global fit (jackknife relative SE drops from ~13% to <1%, `kex` recovers
-to ~995). Note the jackknife's per-residue `|delta_kex| > 2 SE` flag is *masked*
-by the outlier inflating the SE (single-deletion breakdown point = 1); the
-per-residue `z(kex)` / `chi2_global` diagnostics are the sensitive signal.
+to ~995). The jackknife's `influential` flag marks R5 and no other residue.
 
 Generated `.dat` / `.conf` / `out*.txt` / `truth.json` / `.log` / `.pdf` are
 reproducible and git-ignored.

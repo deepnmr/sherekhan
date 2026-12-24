@@ -75,6 +75,37 @@ def test_prepare_rejects_repeated_file_like_sk_run():
         assert 'duplicate dataset' in p.stderr and p.stdout == ''
 
 
+def test_prepare_reports_fractional_cpmg_cycles():
+    def variant(path, name, tcp, d, label=None):
+        """Copy with another tcp, or with one off-grid nu_cpmg row for one residue."""
+        with open(path) as f:
+            lines = f.read().splitlines()
+        lines[1] = tcp
+        if label:
+            lines.insert(lines.index('# ' + label) + 1, '  60.000   22.0  0.4')
+        out = os.path.join(d, name)
+        with open(out, 'w') as f:
+            f.write('\n'.join(lines) + '\n')
+        return out
+
+    with tempfile.TemporaryDirectory() as d:
+        for files in ([variant(FAST60, 'a60.dat', '0.0333', d), variant(FAST90, 'a90.dat', '0.0333', d)],
+                      [variant(FAST60, 'b60.dat', '0.04', d, label='M3f'), FAST90]):
+            p = run(PREPARE, files, d)
+            assert_clean_error(p)
+            assert 'tcp*nu_cpmg' in p.stderr and os.path.basename(files[0]) in p.stderr, p.stderr
+            assert p.stdout == ''
+
+        # The bad residue is switched off (no 90 MHz curve, so no alpha): warn only.
+        only60 = variant(FAST60, 'c60.dat', '0.04', d)
+        with open(only60, 'a') as f:
+            f.write('# X9\n60.000 22.0 0.4\n')
+        p = run(PREPARE, [only60, FAST90], d)
+        assert p.returncode == 0, p.stderr
+        assert 'Warning: ' in p.stderr and 'residue X9' in p.stderr, p.stderr
+        assert {r['name']: r['flag'] for r in json.loads(p.stdout)['residues']}['X9'] == 'off'
+
+
 def test_prepare_two_bundled_fields_writes_expected_config():
     with tempfile.TemporaryDirectory() as d:
         p = run(PREPARE, [FAST60, FAST90], d)

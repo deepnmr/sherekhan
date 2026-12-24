@@ -179,6 +179,7 @@ sk-prepare는 stdout에 config JSON만 쓴다. 경고는 stderr로 가므로 `sk
 - `datasets`의 상대 경로가 현재 디렉터리에서 없으면 config 파일 디렉터리 기준으로 찾는다.
 - `init.mode = "values"`이면 `kex`는 0보다 큰 유한한 수여야 한다. Matrix/London은 0 < pB < 1인 유한한 `pB`와 유한한 `csd`가, Meiboom은 유한한 `phi`가 필요하다.
 - `residues`에 없는 잔기는 활성 상태로 남는다.
+- `init.mode`와 상관없이 격자의 여러 시작점에서도 피팅을 반복한다. 다른 해가 분명히 더 좋을 때만 지정한 시작점의 해를 바꾼다.
 - 규칙 위반은 키를 명시한 `sk-run: error: ...` 한 줄과 함께 종료 코드 1.
 
 ### 초기값 직접 지정 (`init.mode = "values"`)
@@ -252,7 +253,9 @@ stdout JSON 연동 (프로그램 처리) — 라벨된 블록:
 - **마지막 `#####` 다음 줄이 잔기 결과 리스트** (기존 파서 호환, `split('#####')[-1]`).
 - `compare_aic`/`jackknife`가 꺼져 있으면 해당 블록은 출력되지 않는다. 잔기 하나를 뺐을 때 남은 데이터 점이 파라미터보다 적으면 잭나이프도 건너뛴다.
 - 데이터 점이 파라미터보다 적어 단독 피팅이 불가능한 잔기는 `model_comparison.per_residue[]`의 개별 피팅 값이 `null`이고, 전체 판정은 `global`이 된다.
-- `jackknife.per_residue[]`의 각 항목에는 `influential` boolean이 있다. kex의 잭나이프 SE가 0보다 크고, 그 잔기를 뺐을 때 kex가 2 SE보다 크게 움직이면 `true`다: `|kex_full - kex_i| > 2 * SE`. `.log`에서는 이 잔기에 `*`가 붙는다.
+- `jackknife.per_residue[]`의 각 항목에는 `influential` boolean과 그 근거인 `influence_z`가 있다. 그 잔기를 뺐을 때 kex가 잡음에서 예상되는 이동의 3배보다 크게 움직이면 `true`다: `z = |kex_full - kex_i| / sqrt(max(1, chi2_i/dof_i) * V_i^2 / (V_i + v_i))`, `z > 3`. `V_i`와 `chi2_i/dof_i`는 그 잔기를 뺀 피팅의 kex 분산과 환산 chi2이고, `v_i`는 그 잔기 단독 피팅의 kex 분산이다(알 수 없으면 0). `.log`는 z를 `|z|` 열에 보여 주고 이 잔기에 `*`를 붙인다.
+- 마지막 JSON에서 꺼 둔 잔기의 모든 레코드에는 `"excluded": true`가 있다. 이 잔기의 phi/csd, `r20`, `r2_clc`는 피팅 결과가 아니라 시작 추정값이다. 피팅한 잔기의 레코드에는 이 키가 없다.
+- stderr의 `Warning: poor fit ...`은 chi2/dof가 2보다 크고, 잡음만으로 그런 chi2가 나올 확률이 0.1% 미만이라는 뜻이다. leave-one-out 피팅과 개별 피팅에도 같은 경고가 있으며 잔기 이름이 나온다.
 - kex, pB, phi의 불확도는 fit 공분산 행렬에서 전파되므로 `phiStdDev`가 1.2.x와 조금 다르다. 공분산이 특이(singular)하면 표준편차를 계산할 수 없고 경고가 출력된다.
 - 모델과 fitting의 알려진 한계는 [`MANUAL.ko.md`](MANUAL.ko.md) §13 (알려진 한계)에 정리되어 있다.
 
@@ -281,6 +284,7 @@ stdout JSON 연동 (프로그램 처리) — 라벨된 블록:
 - 잔기 라벨 줄은 `# <토큰 하나>` 형식, 즉 `#` 뒤에 이름 하나.
 - 라벨만 있고 데이터 줄이 없는 잔기는 제외된다.
 - 데이터 줄의 `nu_cpmg` 순서는 상관없다. 같은 파일을 두 번 지정하면 sk-prepare와 sk-run 모두 오류로 멈춘다.
+- tcp × `nu_cpmg`는 정수여야 한다. 활성 잔기가 이 규칙을 어기면 sk-prepare가 오류로 멈추고, 꺼 둔 잔기이면 경고만 한다.
 - 규칙 위반 파일은 `<prog>: error: <file>:<line>: ...`과 종료 코드 1로 멈춘다.
 
 ---

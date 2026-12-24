@@ -77,6 +77,7 @@ def eval_family_A(name):
     set_active(m, alllabels)
     m.fit()
     cmp = m.compareModelsAIC()
+    influential = [d['label'] for d in m.jackknifeGlobal()['per_residue'] if d['influential']]
 
     # Identification: rank residues by their chi2 contribution under global.
     # The top-N needs the complete ranking: any null chi2_global skips it.
@@ -113,6 +114,7 @@ def eval_family_A(name):
     print('  ranked chi2_global: ' + '  '.join(
         '%s=%s%s' % (d['label'], fmt(d['chi2_global'], '.0f'), '*' if d['label'] in individuals else '')
         for d in ranked))
+    print('  jackknife influential: %s' % (', '.join(influential) or 'none'))
     print('  recovery (individuals removed): whole=%s  jackknife relSE=%s  kex=%s' % (
         fmt(rec['preferred'], 's'), pct(rel), fmt(rjk['kex_full'] if rjk else None, '.0f')))
     # Recovery is a separate check; it reads rec['preferred'].

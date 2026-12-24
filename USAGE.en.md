@@ -180,6 +180,7 @@ sk-prepare writes only the config JSON to stdout. Warnings go to stderr, so `sk-
 - A relative path in `datasets` that doesn't exist from the current directory is resolved against the config file's directory.
 - With `init.mode = "values"`: `kex` must be a finite number > 0. Matrix/London also need a finite `pB` with 0 < pB < 1 and a finite `csd`; Meiboom needs a finite `phi`.
 - Residues that aren't listed in `residues` stay active.
+- The fit is also repeated from a grid of starting points, with either `init.mode`. The solution from your start is kept unless another one is clearly better.
 - Any violation exits 1 with one `sk-run: error: ...` line naming the key.
 
 ### Explicit initial values (`init.mode = "values"`)
@@ -254,7 +255,9 @@ Machine-readable stdout JSON — labelled blocks:
 - **The line after the last `#####` is the residue result list** (compatible with existing parsers, `split('#####')[-1]`).
 - When `compare_aic`/`jackknife` are off, the corresponding block is not written. The jackknife is also skipped when removing one residue leaves fewer data points than parameters.
 - A residue with fewer data points than parameters can't be fitted alone: its individual-fit values in `model_comparison.per_residue[]` are `null`, and the whole-dataset verdict is `global`.
-- Each `jackknife.per_residue[]` entry has an `influential` boolean. It's `true` when the jackknife SE of kex is > 0 and dropping that residue moves kex by more than 2 SE: `|kex_full - kex_i| > 2 * SE`. The `.log` marks these residues with `*`.
+- Each `jackknife.per_residue[]` entry has an `influential` boolean and its `influence_z`. `influential` is `true` when dropping that residue moves kex by more than 3 times the shift expected from noise: `z = |kex_full - kex_i| / sqrt(max(1, chi2_i/dof_i) * V_i^2 / (V_i + v_i))` and `z > 3`. `V_i` and `chi2_i/dof_i` are the kex variance and reduced chi2 of the fit without the residue; `v_i` is the kex variance of the residue's own fit (0 if unknown). The `.log` shows z in the `|z|` column and marks these residues with `*`.
+- In the final JSON, every record of a residue that was switched off has `"excluded": true`. Its phi/csd, `r20` and `r2_clc` are starting guesses, not fitted values. Records of fitted residues don't have the key.
+- `Warning: poor fit ...` on stderr means that chi2/dof is above 2 and noise alone would give such a chi2 in fewer than 0.1% of fits. The same warning exists for leave-one-out and individual fits and names the residues.
 - Uncertainties of kex, pB and phi are propagated from the fit covariance matrix, so `phiStdDev` differs slightly from 1.2.x. If the covariance is singular, the standard deviations can't be computed and a warning is printed.
 - Known model and fitting limitations are listed in [`MANUAL.en.md`](MANUAL.en.md) §13 (Known limitations).
 
@@ -283,6 +286,7 @@ Machine-readable stdout JSON — labelled blocks:
 - A residue label line has the form `# <one token>`, a `#` followed by a single name.
 - A residue with a label but no data rows is dropped.
 - Data rows may be in any `nu_cpmg` order. Passing the same file twice is an error in both sk-prepare and sk-run.
+- tcp × `nu_cpmg` must be an integer. sk-prepare stops with an error when an active residue breaks this rule and only warns for a residue it switches off.
 - A file that breaks these rules stops with `<prog>: error: <file>:<line>: ...` and exit code 1.
 
 ---
