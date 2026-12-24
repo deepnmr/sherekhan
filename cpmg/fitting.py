@@ -18,6 +18,10 @@ from scipy.optimize import leastsq
 from .models import _echo_count
 
 
+class UnderdeterminedFitError(ValueError):
+    """The active data hold fewer points than the model has parameters."""
+
+
 def _warn_if_not_converged(out):
     """Print a stderr warning when leastsq did not report convergence."""
     if out[4] not in (1, 2, 3, 4):
@@ -39,14 +43,15 @@ def init_dd(m, dd_AB):
 
 
 def init_R2_0(m):
-    """Initialise R2_0 for every residue from the last (highest nu) data point.
+    """Initialise R2_0 for every residue from the highest-nu data point.
 
-    The last CPMG frequency typically gives the smallest Rex contribution,
-    so R2exp at that point is a good proxy for the intrinsic R2_0.
+    The highest CPMG frequency typically gives the smallest Rex contribution,
+    so R2exp at that point is a good proxy for the intrinsic R2_0.  Rows may
+    be in any order; the last row wins when the highest nu is repeated.
     """
     for r in m.dataset.rsds:
-        # highest nu_CPMG (last point) → smallest Rex → best R2_0 proxy
-        r.R2_0 = [dsp.R2exp[-1] for dsp in r.dspCurves]
+        # (nu, row, R2exp) tuples: largest nu first, then the last such row
+        r.R2_0 = [max(zip(dsp.v, range(len(dsp.v)), dsp.R2exp))[2] for dsp in r.dspCurves]
         r.R2_0_std = [0.0] * len(r.dspCurves)
 
 
@@ -329,7 +334,15 @@ def fit(m):
 
     If the covariance matrix is None (singular fit), standard deviations
     are set to zero and a warning is printed.
+
+    Raises:
+        ValueError: when no residue is active.
+        UnderdeterminedFitError: when there are fewer points than parameters.
     """
+    if not any(r.active for r in m.dataset.rsds):
+        raise ValueError('no active residues to fit: set "flag" to "on" for at least one '
+                         'residue that has data')
+
     # Cache numpy arrays so errFunc can use pre-allocated v_arr, R2exp_arr, R2stddev_arr
     cache_arrays(m)
 
@@ -346,6 +359,9 @@ def fit(m):
         p0.append(m.kex)  # global: kex
 
     get_local_params(m, p0)  # append per-residue dd and R2_0 values
+    if len(p0) > m._n_residuals:
+        raise UnderdeterminedFitError('too few data points for the %s model: %d points, %d parameters'
+                                      % (m.model, m._n_residuals, len(p0)))
 
     # --- Perform optimisation ---
     if m.verbose:
@@ -450,7 +466,7 @@ def init_guess_all(m):
     # Cache numpy arrays once before the grid-search loop
     cache_arrays(m)
 
-    # Initialise R2_0 from the last (highest-nu) experimental data point
+    # Initialise R2_0 from the highest-nu experimental data point
     init_R2_0(m)
 
     # --- Exhaustive grid search ---

@@ -13,6 +13,7 @@ CPMGDataSet     : Collection of all residues and their dispersion curves.
 """
 
 import math
+import os
 import sys
 
 
@@ -72,7 +73,7 @@ class Residue:
     dd_copy   : float or None
         Copy of the original chemical shift difference (ppm) before
         toMeiboom() replaces r.dd with the phi parameter.  Set by
-        toMeiboom() for active fast-exchange residues; None otherwise.
+        toMeiboom() in fast-exchange runs; None otherwise.
     """
 
     def __init__(self):
@@ -113,6 +114,7 @@ class CPMGDataSet:
         self.rsds = []    # list of Residue objects
         self.fields = []  # field strengths in MHz
         self.tcps = []    # CPMG pulse delays in seconds
+        self._files = set()  # (device, inode) of every loaded file
 
     def addField(self, fileName):
         """Parse a .dat file and add its dispersion curves to the dataset.
@@ -139,9 +141,14 @@ class CPMGDataSet:
 
         Raises:
             FileNotFoundError: if the file does not exist.
-            ValueError: if the file content is malformed (message: file:line).
+            ValueError: if the file content is malformed (message: file:line)
+                or the same file was already loaded.
         """
         with open(fileName, 'r') as inFile:
+            info = os.fstat(inFile.fileno())
+            identity = (info.st_dev, info.st_ino)
+            if identity in self._files:
+                raise ValueError('duplicate dataset: %r' % fileName)
             lines = inFile.read().splitlines()
 
         # Header lines 1-3 must exist; a missing one is reported at the line it should be on
@@ -219,6 +226,7 @@ class CPMGDataSet:
                 self.rsds.append(res)
             res.dspCurves.append(block)
 
+        self._files.add(identity)
         self.fields.append(currentField)
         self.tcps.append(currentTcp)
 

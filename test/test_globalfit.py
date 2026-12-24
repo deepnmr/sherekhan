@@ -16,14 +16,15 @@ sys.path.insert(0, os.path.dirname(HERE))
 from cpmg.model_2state import CPMG_model
 
 
-def _build_fitted_model():
-    """Load the bundled fast synthetic data and run a Meiboom global fit."""
+def _build_fitted_model(model='Meiboom', edit=lambda dataset: None):
+    """Load the bundled fast synthetic data, apply edit(dataset), run a global fit."""
     m = CPMG_model()
     m.verbose = False
     m.dataset.addField(os.path.join(HERE, 'fast', 'in', 'fast-synth-60.dat'))
     m.dataset.addField(os.path.join(HERE, 'fast', 'in', 'fast-synth-90.dat'))
     m.dataset.exchange = 'fast'
-    m.model = 'Meiboom'
+    m.model = model
+    edit(m.dataset)
     m.initGuessAll()   # grid-search starting point (what a real run does)
     m.init_R2_0()
     m.fit()
@@ -117,10 +118,105 @@ def test_jackknife_needs_two_residues():
     assert m.jackknifeGlobal() is None
 
 
+def _keep_points(residue, n):
+    """Keep only the first n points of each curve of the residue."""
+    for dsp in residue.dspCurves:
+        dsp.v, dsp.R2exp, dsp.R2stddev = dsp.v[:n], dsp.R2exp[:n], dsp.R2stddev[:n]
+
+
+def test_fit_does_not_depend_on_row_order():
+    """Rows listed from high to low nu_CPMG must reach the same minimum."""
+    def reverse_rows(dataset):
+        for r in dataset.rsds:
+            for dsp in r.dspCurves:
+                for column in (dsp.v, dsp.R2exp, dsp.R2stddev):
+                    column.reverse()
+
+    m = _build_fitted_model('Matrix')
+    rev = _build_fitted_model('Matrix', reverse_rows)
+    assert math.isclose(rev.chi2, m.chi2, rel_tol=1e-6), (rev.chi2, m.chi2)
+    assert math.isclose(rev.kAB + rev.kBA, m.kAB + m.kBA, rel_tol=1e-3)
+
+
+def test_starved_residue_does_not_abort_comparison():
+    """A residue the global fit can use but that cannot be fitted alone."""
+    m = _build_fitted_model('Matrix', lambda ds: _keep_points(ds.rsds[0], 2))
+    kex = m.kAB + m.kBA
+    cmp = m.compareModelsAIC()
+    starved, others = cmp['per_residue'][0], cmp['per_residue'][1:]
+    assert starved['n'] == 4 and starved['k_indiv'] == 5
+    assert not math.isfinite(starved['chi2']) and math.isnan(starved['kex'])
+    assert starved['preferred'] == cmp['preferred'] == 'global'
+    assert cmp['weight_global'] == 1.0 and cmp['weight_individual'] == 0.0
+    assert all(math.isfinite(d['chi2']) and math.isfinite(d['kex']) for d in others)
+    assert m.kAB + m.kBA == kex
+
+
+def test_jackknife_undefined_when_a_drop_leaves_too_few_points():
+    def two_residues(dataset):
+        for r in dataset.rsds[2:]:
+            r.active = False
+        _keep_points(dataset.rsds[1], 2)
+
+    m = _build_fitted_model('Matrix', two_residues)
+    m._refresh_global_stats()   # chi2 at the solution, not at leastsq's last trial
+    before = (m.kAB, m.kBA, m.chi2, m.npar)
+    assert m.jackknifeGlobal() is None
+    assert (m.kAB, m.kBA, m.npar) == (before[0], before[1], before[3])
+    assert math.isclose(m.chi2, before[2], rel_tol=1e-9)
+
+
+def _one_curve(n):
+    def edit(dataset):
+        for r in dataset.rsds[1:]:
+            r.active = False
+        del dataset.rsds[0].dspCurves[1:]
+        _keep_points(dataset.rsds[0], n)
+    return edit
+
+
+def test_comparison_uses_aic_when_no_aicc_is_defined():
+    """n - k - 1 <= 0 for both models: weights come from AIC, not inf - inf."""
+    cmp = _build_fitted_model('Meiboom', _one_curve(4)).compareModelsAIC()
+    assert cmp['global']['aicc'] == cmp['individual']['aicc'] == float('inf')
+    assert math.isclose(cmp['weight_global'], 0.5, abs_tol=1e-6), cmp['weight_global']
+    assert math.isclose(cmp['weight_individual'], 0.5, abs_tol=1e-6)
+
+
+def test_single_residue_is_never_preferred_individual():
+    """With one residue both models are the same fit; rounding must not decide."""
+    m = _build_fitted_model('Meiboom', _one_curve(11))
+    m.kex *= 1.001   # global solution a hair above the individual refit
+    cmp = m.compareModelsAIC()
+    assert cmp['individual']['chi2'] < cmp['global']['chi2']
+    assert cmp['preferred'] == 'global'
+
+
+def test_excluded_residue_is_converted_to_phi():
+    """toMeiboom() must not leave an excluded residue's csd (ppm) labelled phi."""
+    def exclude_first(dataset):
+        dataset.rsds[0].active = False
+
+    m = _build_fitted_model('Matrix', exclude_first)
+    r = m.dataset.rsds[0]
+    csd, curves = r.dd, [d['r2_clc'] for d in m.reportAllValues()[0]]
+    m.toMeiboom()
+    pB = m.kAB / (m.kAB + m.kBA)
+    records = m.reportAllValues()[0]
+    assert math.isclose(records[0]['phi'], pB * (1.0 - pB) * csd ** 2, rel_tol=1e-12)
+    assert [d['r2_clc'] for d in records] == curves
+
+
 if __name__ == '__main__':
     test_per_residue_partition()
     test_global_stats_restored()
     test_zkex_uses_leave_one_out_reference()
     test_jackknife()
     test_jackknife_needs_two_residues()
+    test_fit_does_not_depend_on_row_order()
+    test_starved_residue_does_not_abort_comparison()
+    test_jackknife_undefined_when_a_drop_leaves_too_few_points()
+    test_comparison_uses_aic_when_no_aicc_is_defined()
+    test_single_residue_is_never_preferred_individual()
+    test_excluded_residue_is_converted_to_phi()
     print('test_globalfit: OK')
