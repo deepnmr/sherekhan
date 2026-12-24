@@ -22,9 +22,8 @@ def calc_r2(m, r, dspCurve, R2_0, v_array):
     returns an array of R2eff values at all requested frequencies.
 
     For Matrix and London models, uses r.dd_copy (original csd) when
-    available, falling back to r.dd.  r.dd_copy is set by toMeiboom() for
-    active residues in fast-exchange runs; inactive residues retain r.dd
-    as the original csd.
+    available, falling back to r.dd.  r.dd_copy is set by toMeiboom() in
+    fast-exchange runs.
 
     Args:
         r        (Residue)         : Residue object with dd, R2_0, dd_copy.

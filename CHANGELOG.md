@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+- The starting point of a fit no longer depends on the order of the data rows. The starting R2_0 came from the last row instead of the highest `nu_cpmg`, so files listed from high to low frequency could converge to a wrong kex or fail.
+- A residue with too few points for its own fit no longer aborts `compare_aic` after the global fit. Its individual-fit values are `null` and a warning names it.
+- The jackknife is skipped with a message, instead of aborting the run, when removing one residue leaves fewer points than parameters.
+- `exchange: "fast"` with `Matrix` or `London`: residues excluded from the fit reported their csd (ppm) as `phi`. The value is now converted to ppm^2.
+- Model comparison: the Akaike weights fall back to AIC when AICc is undefined for both models (they were `null`), and a single active residue is no longer called `individual` because of rounding.
+- `sk-run` names the cause when no residue is active or there are fewer data points than parameters.
+- `sk-prepare` rejects a repeated data file, which `sk-run` already refused.
+
 ## 1.3.0
 
 ### Added

@@ -68,6 +68,13 @@ def test_prepare_empty_and_non_numeric_files_are_clean_errors():
         assert_clean_error(run(PREPARE, [bad], d))
 
 
+def test_prepare_rejects_repeated_file_like_sk_run():
+    with tempfile.TemporaryDirectory() as d:
+        p = run(PREPARE, [FAST60, FAST60], d)
+        assert_clean_error(p)
+        assert 'duplicate dataset' in p.stderr and p.stdout == ''
+
+
 def test_prepare_two_bundled_fields_writes_expected_config():
     with tempfile.TemporaryDirectory() as d:
         p = run(PREPARE, [FAST60, FAST90], d)

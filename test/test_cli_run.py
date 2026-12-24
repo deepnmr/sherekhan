@@ -121,6 +121,21 @@ def test_duplicate_dataset_alias_is_not_double_counted():
         assert not os.path.exists(os.path.join(d, 'cli_case.log'))
 
 
+def test_unfittable_selection_names_the_cause():
+    names = ['K1f', 'L2f', 'M3f', 'N4f', 'O5f']
+    with tempfile.TemporaryDirectory() as d:
+        off = _base_conf(residues=[{'name': n, 'flag': 'off'} for n in names])
+        result = _run([_write_conf(d, off)], d)
+        assert result.returncode == 1 and 'no active residues' in result.stderr, result.stderr
+
+        data = os.path.join(d, 'short.dat')
+        with open(data, 'w') as f:
+            f.write('60.12\n0.04\n#h\n# A1\n50 22 0.4\n100 21 0.4\n200 20 0.4\n')
+        result = _run([_write_conf(d, _base_conf(datasets=[data], residues=[]))], d)
+        assert result.returncode == 1 and '3 points, 4 parameters' in result.stderr, result.stderr
+        assert result.stderr.count('\n') == 1, result.stderr
+
+
 def test_output_link_cannot_overwrite_dataset():
     with tempfile.TemporaryDirectory() as d:
         data = os.path.join(d, 'copy.dat')

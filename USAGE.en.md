@@ -252,7 +252,8 @@ Machine-readable stdout JSON — labelled blocks:
 
 - The `##### model_comparison` / `##### jackknife` blocks are strict JSON (non-finite values become `null`).
 - **The line after the last `#####` is the residue result list** (compatible with existing parsers, `split('#####')[-1]`).
-- When `compare_aic`/`jackknife` are off, the corresponding block is not written.
+- When `compare_aic`/`jackknife` are off, the corresponding block is not written. The jackknife is also skipped when removing one residue leaves fewer data points than parameters.
+- A residue with fewer data points than parameters can't be fitted alone: its individual-fit values in `model_comparison.per_residue[]` are `null`, and the whole-dataset verdict is `global`.
 - Each `jackknife.per_residue[]` entry has an `influential` boolean. It's `true` when the jackknife SE of kex is > 0 and dropping that residue moves kex by more than 2 SE: `|kex_full - kex_i| > 2 * SE`. The `.log` marks these residues with `*`.
 - Uncertainties of kex, pB and phi are propagated from the fit covariance matrix, so `phiStdDev` differs slightly from 1.2.x. If the covariance is singular, the standard deviations can't be computed and a warning is printed.
 - Known model and fitting limitations are listed in [`MANUAL.en.md`](MANUAL.en.md) §13 (Known limitations).
@@ -281,6 +282,7 @@ Machine-readable stdout JSON — labelled blocks:
 - Each data row needs exactly 3 numbers: `nu_cpmg` finite and > 0, `R2` finite, and `Esd(R2)` (sigma) finite and > 0.
 - A residue label line has the form `# <one token>`, a `#` followed by a single name.
 - A residue with a label but no data rows is dropped.
+- Data rows may be in any `nu_cpmg` order. Passing the same file twice is an error in both sk-prepare and sk-run.
 - A file that breaks these rules stops with `<prog>: error: <file>:<line>: ...` and exit code 1.
 
 ---

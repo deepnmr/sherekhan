@@ -210,13 +210,7 @@ def run(config_path: str, quiet: bool):
                     raise ValueError('output %r would overwrite input %r' % (output, source))
 
     # Add each field's dispersion data to the dataset
-    seen: set[tuple[int, int]] = set()
     for dataset in datasetsNames:
-        info = os.stat(dataset)
-        identity = (info.st_dev, info.st_ino)
-        if identity in seen:
-            raise ValueError('duplicate dataset: %r' % dataset)
-        seen.add(identity)
         m2.dataset.addField(dataset)
 
     exchange = conf['exchange']  # 'fast', 'slow' or 'undefined'
@@ -329,8 +323,10 @@ def run(config_path: str, quiet: bool):
         if jk is not None:
             jkReportText = m2.jackknifeReport(jk)
             print(jkReportText)
-        else:
+        elif sum(r.active for r in m2.dataset.rsds) < 2:
             print('Jackknife skipped: need at least 2 active residues.')
+        else:
+            print('Jackknife skipped: too few data points left when one residue is removed.')
 
     # If fast exchange was fitted with Matrix or London, convert results to
     # the Meiboom phi representation for a more interpretable parameter set

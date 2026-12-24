@@ -61,7 +61,9 @@ def fit_individual(m):
         list of dict: one entry per active residue with keys
             'label', 'chi2', 'nvar', 'npar', and the fitted exchange
             parameters ('kex', 'pB', 'dd' for Matrix/London; 'kex', 'phi'
-            for Meiboom) plus 'R2_0' (list).
+            for Meiboom) plus 'R2_0' (list).  A residue with fewer points
+            than parameters cannot be fitted alone: its 'chi2' is inf and
+            its fitted parameters are nan.
     """
     rsds = m.dataset.rsds
 
@@ -82,18 +84,23 @@ def fit_individual(m):
             r.active = (k == i)
         fitting.cache_arrays(m)   # rebuild batch plan for the single residue
 
+        r     = rsds[i]
         p0    = fitting.build_p0_current(m)
-        out   = leastsq(m.errFunc, x0=p0, full_output=1)
-        p1    = out[0]
-        covar = out[1]                     # None when the fit is singular
-        _warn_if_not_converged(out)
-        fvec  = out[2]['fvec']             # residuals at the solution
-        chi2  = float(np.dot(fvec, fvec))
-        npar  = len(p1)
-        nvar  = len(fvec)
+        npar  = len(p0)
+        nvar  = m._n_residuals
+        if npar > nvar:
+            print('Warning: residue %s has too few data points for an individual fit '
+                  '(%d points, %d parameters)' % (r.label, nvar, npar), file=sys.stderr)
+            p1, covar, chi2 = [float('nan')] * npar, None, float('inf')
+        else:
+            out   = leastsq(m.errFunc, x0=p0, full_output=1)
+            p1    = out[0]
+            covar = out[1]                 # None when the fit is singular
+            _warn_if_not_converged(out)
+            fvec  = out[2]['fvec']         # residuals at the solution
+            chi2  = float(np.dot(fvec, fvec))
 
         # Decode fitted parameters for this residue
-        r = rsds[i]
         rec = {'label': r.label, 'chi2': chi2, 'nvar': nvar, 'npar': npar}
         if m.model == 'Meiboom':
             kex = p1[0]
@@ -197,7 +204,7 @@ def compare_models_aic(m):
     # Scoring a residue against the full global kex is circular (that kex
     # was fitted using the residue itself), so use the kex fitted from the
     # other residues only.  Falls back to the full global kex when LOO is
-    # undefined (a single active residue).
+    # undefined (a single active residue, or too few points without it).
     loo_kex = leave_one_out_kex(m)  # {label: kex_without_residue} or {}
 
     for d in indiv:
@@ -242,14 +249,21 @@ def compare_models_aic(m):
         d['kex_ref'] = kex_ref
         d['z_kex'] = (d['kex'] - kex_ref) / kstd if kstd > 0 else float('nan')
 
-    # Akaike weights from the (small-sample) AICc
-    aicc_min = min(aicc_g, aicc_i)
-    wg = exp(-0.5 * (aicc_g - aicc_min))
-    wi = exp(-0.5 * (aicc_i - aicc_min))
+    # Akaike weights from the (small-sample) AICc; fall back to AIC when AICc
+    # is undefined for both models.
+    if aicc_g == aicc_i == float('inf'):
+        sel_g, sel_i = aic_g, aic_i
+    else:
+        sel_g, sel_i = aicc_g, aicc_i
+    sel_min = min(sel_g, sel_i)
+    wg = exp(-0.5 * (sel_g - sel_min))
+    wi = exp(-0.5 * (sel_i - sel_min))
     wsum = wg + wi
     wg, wi = wg / wsum, wi / wsum
 
-    preferred = 'global' if aicc_g <= aicc_i else 'individual'
+    # Equal k means one active residue: both models are the same fit, and the
+    # sign of their difference is only optimizer rounding.
+    preferred = 'global' if sel_g <= sel_i or k_g == k_i else 'individual'
 
     n_pref_global = sum(1 for d in indiv if d['preferred'] == 'global')
     n_pref_indiv  = len(indiv) - n_pref_global
@@ -301,7 +315,8 @@ def leave_one_out_kex(m):
     Returns:
         dict: {residue_label: kex_without_that_residue} for each active
         residue.  Empty dict when fewer than 2 residues are active
-        (leave-one-out is ill-posed — nothing left to fit).
+        (leave-one-out is ill-posed — nothing left to fit).  A residue is
+        left out of the dict when the others have too few points to fit.
     """
     rsds = m.dataset.rsds
     active_labels = tuple(r.label for r in rsds if r.active)
@@ -342,7 +357,10 @@ def leave_one_out_kex(m):
             continue
         restore_full()          # each drop warm-starts from the full solution
         r.active = False
-        fitting.fit(m)              # refit global on the remaining residues
+        try:
+            fitting.fit(m)          # refit global on the remaining residues
+        except fitting.UnderdeterminedFitError:
+            continue
         out[r.label] = m.kex if m.model == 'Meiboom' else m.kAB + m.kBA
 
     restore_full()
@@ -402,8 +420,9 @@ def jackknife_global(m):
     global solution is restored before returning.
 
     Returns:
-        dict or None: None if fewer than 2 active residues (jackknife
-        undefined).  Otherwise a summary with keys:
+        dict or None: None if the jackknife is undefined (fewer than 2
+        active residues, or a leave-one-out set with fewer points than
+        parameters).  Otherwise a summary with keys:
           * 'kex_full'      — kex from the full global fit
           * 'kex_jack_mean' — mean of the leave-one-out kex values
           * 'kex_jack_est'  — bias-corrected jackknife estimate
@@ -423,6 +442,8 @@ def jackknife_global(m):
 
     kex_full = m.kex if m.model == 'Meiboom' else m.kAB + m.kBA
     loo   = leave_one_out_kex(m)               # {label: kex_without_residue}
+    if len(loo) < N:
+        return None
     drops = [(label, loo[label]) for label in active_labels]
 
     # --- Jackknife statistics ---
@@ -482,13 +503,15 @@ def to_meiboom(m):
     """Convert Matrix/London fit results to Meiboom (fast-exchange) representation.
 
     After fitting with the Matrix or London model in a fast-exchange regime,
-    call this method to replace the per-residue chemical shift difference dd
-    (ppm) with the Meiboom effective parameter::
+    call this method to replace the chemical shift difference dd (ppm) of
+    every residue with the Meiboom effective parameter::
 
         phi = pB * (1 - pB) * dd^2
 
     The original dd value is preserved in r.dd_copy so that _calc_r2() and
     pdf() can reconstruct the correct R2 curves even after the conversion.
+    Residues excluded from the fit are converted too, because the JSON output
+    reports their value as phi; they have no uncertainty to propagate.
 
     Uncertainty propagation::
 
@@ -500,14 +523,14 @@ def to_meiboom(m):
     m.kex, m.kex_std, pB, pB_std = kex_pB(m)
 
     for r in m.dataset.rsds:
-        if r.active:
-            # Save original csd before overwriting r.dd with phi
-            dd_orig     = r.dd
-            dd_std_orig = r.dd_std
-            r.dd_copy   = dd_orig        # kept for plot/report reconstruction
+        # Save original csd before overwriting r.dd with phi
+        dd_orig     = r.dd
+        dd_std_orig = r.dd_std
+        r.dd_copy   = dd_orig        # kept for plot/report reconstruction
 
-            # Replace dd with phi = pB*(1-pB)*dd^2
-            r.dd = pB * (1.0 - pB) * dd_orig ** 2
+        # Replace dd with phi = pB*(1-pB)*dd^2
+        r.dd = pB * (1.0 - pB) * dd_orig ** 2
+        if r.active:
             # Propagate uncertainty through phi = pB*(1-pB)*dd^2
             if m.covar is not None:
                 idx = [0, 1, r._dd_idx]
