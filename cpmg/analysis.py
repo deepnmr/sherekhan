@@ -13,10 +13,10 @@ analysis (fitting.cache_arrays, fitting.build_p0_current, fitting.fit).
 import sys
 import numpy as np
 from numpy import array, sqrt, pi, dot, real, log, sin, sinh, cos, cosh, exp, zeros, sort, tanh, isfinite
-from scipy.optimize import leastsq
 
 from . import fitting
-from .fitting import _warn_if_not_converged
+
+INFLUENTIAL_Z = 3.0  # jackknife: flag a residue whose influence_z exceeds this
 
 
 def derived_std(kAB, kBA, dd, C3):
@@ -63,20 +63,27 @@ def fit_individual(m):
             parameters ('kex', 'pB', 'dd' for Matrix/London; 'kex', 'phi'
             for Meiboom) plus 'R2_0' (list).  A residue with fewer points
             than parameters cannot be fitted alone: its 'chi2' is inf and
-            its fitted parameters are nan.
+            its fitted parameters are nan.  Cached until the next fit() or a
+            change of the active residues.
     """
     rsds = m.dataset.rsds
+    active_labels = tuple(r.label for r in rsds if r.active)
+    cache = getattr(m, '_individual_cache', None)
+    if cache is not None and cache[0] == active_labels:
+        return cache[1]
 
     # --- Snapshot global state so we can restore it afterwards ---
     snap_active = [r.active for r in rsds]
     snap_glob   = (m.kAB, m.kBA, m.kex)
     snap_local  = [(r.dd, getattr(r, 'dd_std', 0.0),
                     list(r.R2_0), list(r.R2_0_std)) for r in rsds]
+    snap_stats   = (m.chi2, m.dof, m.npar, m.nvar)
     snap_verbose = m.verbose
     m.verbose = False   # individual fits would otherwise spam chi² lines
 
     active_idx = [i for i, r in enumerate(rsds) if snap_active[i]]
     results = []
+    poor = []   # labels of residues the model does not describe
 
     for i in active_idx:
         # Activate only residue i
@@ -93,12 +100,11 @@ def fit_individual(m):
                   '(%d points, %d parameters)' % (r.label, nvar, npar), file=sys.stderr)
             p1, covar, chi2 = [float('nan')] * npar, None, float('inf')
         else:
-            out   = leastsq(m.errFunc, x0=p0, full_output=1)
+            out, chi2 = fitting.solve(m, p0)
+            if fitting.is_poor_fit(chi2, nvar - npar):
+                poor.append(r.label)
             p1    = out[0]
             covar = out[1]                 # None when the fit is singular
-            _warn_if_not_converged(out)
-            fvec  = out[2]['fvec']         # residuals at the solution
-            chi2  = float(np.dot(fvec, fvec))
 
         # Decode fitted parameters for this residue
         rec = {'label': r.label, 'chi2': chi2, 'nvar': nvar, 'npar': npar}
@@ -132,9 +138,13 @@ def fit_individual(m):
         r.R2_0 = r2_0
         r.R2_0_std = r2_0_std
     m.kAB, m.kBA, m.kex = snap_glob
+    m.chi2, m.dof, m.npar, m.nvar = snap_stats
     m.verbose = snap_verbose
     fitting.cache_arrays(m)   # rebuild plan for the full active set
+    if poor:
+        fitting.warn_poor_fit('individual fit', ', '.join(poor))
 
+    m._individual_cache = (active_labels, results)
     return results
 
 
@@ -184,6 +194,14 @@ def compare_models_aic(m):
     k_g    = len(p_glob)
     aic_g, aicc_g = aic(chi2_g, k_g, n)
 
+    # Leave-one-out kex per residue: the unbiased reference for z(kex).
+    # Scoring a residue against the full global kex is circular (that kex
+    # was fitted using the residue itself), so use the kex fitted from the
+    # other residues only.  Falls back to the full global kex when LOO is
+    # undefined (a single active residue, or too few points without it).
+    # Runs before fit_individual(), whose cache its refits would clear.
+    loo = leave_one_out_kex(m)
+
     # --- Individual model score ---
     indiv = fit_individual(m)
     chi2_i = sum(d['chi2'] for d in indiv)
@@ -200,12 +218,6 @@ def compare_models_aic(m):
     nExch      = 1 if m.model == 'Meiboom' else 2
     kex_global = m.kex if m.model == 'Meiboom' else m.kAB + m.kBA
     pr_glob    = per_residue_global_chi2(m)  # {label: (chi2, n)}
-    # Leave-one-out kex per residue: the unbiased reference for z(kex).
-    # Scoring a residue against the full global kex is circular (that kex
-    # was fitted using the residue itself), so use the kex fitted from the
-    # other residues only.  Falls back to the full global kex when LOO is
-    # undefined (a single active residue, or too few points without it).
-    loo_kex = leave_one_out_kex(m)  # {label: kex_without_residue} or {}
 
     for d in indiv:
         chi2_g_r, n_r = pr_glob[d['label']]
@@ -245,7 +257,7 @@ def compare_models_aic(m):
         d['kex_global']   = kex_global
         # z-score of the individual kex against the leave-one-out reference
         # (kex fitted from the other residues); unbiased for outlier testing.
-        kex_ref = loo_kex.get(d['label'], kex_global)
+        kex_ref = loo[d['label']]['kex'] if d['label'] in loo else kex_global
         d['kex_ref'] = kex_ref
         d['z_kex'] = (d['kex'] - kex_ref) / kstd if kstd > 0 else float('nan')
 
@@ -302,7 +314,7 @@ def refresh_global_stats(m):
 
 
 def leave_one_out_kex(m):
-    """Per-residue leave-one-out global exchange rate.
+    """Per-residue leave-one-out global fits.
 
     Refits the global model with each active residue removed in turn and
     records the shared kex fitted from the *other* residues only.  This is
@@ -313,10 +325,11 @@ def leave_one_out_kex(m):
     the N refits.  The full global solution is restored before returning.
 
     Returns:
-        dict: {residue_label: kex_without_that_residue} for each active
-        residue.  Empty dict when fewer than 2 residues are active
-        (leave-one-out is ill-posed — nothing left to fit).  A residue is
-        left out of the dict when the others have too few points to fit.
+        dict: {residue_label: {'kex', 'kex_std', 'red_chi2'} of the fit without
+        that residue} for each active residue.  Empty dict when fewer than 2
+        residues are active (leave-one-out is ill-posed — nothing left to
+        fit).  A residue is left out of the dict when the others have too few
+        points to fit.
     """
     rsds = m.dataset.rsds
     active_labels = tuple(r.label for r in rsds if r.active)
@@ -352,17 +365,26 @@ def leave_one_out_kex(m):
 
     m.verbose = False   # keep the N refits quiet
     out = {}
+    poor = []   # residues without which the fit is still poor
     for i, r in enumerate(rsds):
         if not snap_active[i]:
             continue
         restore_full()          # each drop warm-starts from the full solution
         r.active = False
         try:
-            fitting.fit(m)          # refit global on the remaining residues
+            # Refit the remaining residues; the start is the full solution, so
+            # other starting points are tried only when that fit is poor.
+            fitting.fit(m, refit=True)
         except fitting.UnderdeterminedFitError:
             continue
-        out[r.label] = m.kex if m.model == 'Meiboom' else m.kAB + m.kBA
+        kex, kex_std = (m.kex, m.kex_std) if m.model == 'Meiboom' else kex_pB(m)[:2]
+        out[r.label] = {'kex': kex, 'kex_std': kex_std,
+                        'red_chi2': m.chi2 / m.dof if m.dof > 0 else 1.0}
+        if fitting.is_poor_fit(m.chi2, m.dof):
+            poor.append(r.label)
 
+    if poor:
+        fitting.warn_poor_fit('leave-one-out fit', 'without ' + ', '.join(poor))
     restore_full()
     m.verbose = snap_verbose
     refresh_global_stats(m)   # restore full-active global-fit statistics
@@ -407,6 +429,31 @@ def per_residue_global_chi2(m):
     return out
 
 
+def influence_z(delta_kex, kex_std_loo, red_chi2_loo, kex_std_own):
+    """Shift of kex when a residue is dropped, in units of the shift expected from noise.
+
+    For independent data the full kex is the inverse-variance mean of the kex
+    from the other residues (variance V) and the residue's own kex (variance v),
+    so noise alone shifts it with variance V^2 / (V + v).  When the other
+    residues do not fit within their errors, that variance is scaled by their
+    reduced chi2.
+
+    Args:
+        delta_kex    (float): kex_full - kex_without_the_residue.
+        kex_std_loo  (float): sqrt(V), from the fit without the residue.
+        red_chi2_loo (float): chi2/dof of that fit.
+        kex_std_own  (float): sqrt(v), from the residue's individual fit; 0 when
+                              unknown, which gives the largest expected shift.
+
+    Returns:
+        float: |z|, or nan when the fit without the residue has no kex error.
+    """
+    if not kex_std_loo > 0:
+        return float('nan')
+    expected = kex_std_loo / sqrt(1.0 + (kex_std_own / kex_std_loo) ** 2)
+    return float(abs(delta_kex) / (expected * sqrt(max(1.0, red_chi2_loo))))
+
+
 def jackknife_global(m):
     """Leave-one-residue-out jackknife of the shared global exchange rate.
 
@@ -430,7 +477,8 @@ def jackknife_global(m):
           * 'se'            — jackknife standard error of kex
           * 'n'             — number of active residues resampled
           * 'per_residue'   — list of {label, kex_drop, delta_kex,
-                              pseudo_value}
+                              pseudo_value, influence_z, influential};
+                              influential is influence_z > INFLUENTIAL_Z
     """
     rsds = m.dataset.rsds
     # Ordered active labels; leave-one-out kex comes from the shared helper
@@ -441,10 +489,11 @@ def jackknife_global(m):
         return None
 
     kex_full = m.kex if m.model == 'Meiboom' else m.kAB + m.kBA
-    loo   = leave_one_out_kex(m)               # {label: kex_without_residue}
+    loo   = leave_one_out_kex(m)
     if len(loo) < N:
         return None
-    drops = [(label, loo[label]) for label in active_labels]
+    drops = [(label, loo[label]['kex']) for label in active_labels]
+    own_std = {d['label']: d['kex_std'] for d in fit_individual(m)}
 
     # --- Jackknife statistics ---
     kex_vals = [k for _, k in drops]
@@ -457,12 +506,15 @@ def jackknife_global(m):
 
     per_residue = []
     for (label, kex_i), ps in zip(drops, pseudo):
+        z = influence_z(kex_full - kex_i, loo[label]['kex_std'],
+                        loo[label]['red_chi2'], own_std[label])
         per_residue.append({
             'label':        label,
             'kex_drop':     kex_i,
             'delta_kex':    kex_full - kex_i,
             'pseudo_value': ps,
-            'influential':  bool(se > 0 and abs(kex_full - kex_i) > 2.0 * se),
+            'influence_z':  z,
+            'influential':  z > INFLUENTIAL_Z,
         })
 
     return {

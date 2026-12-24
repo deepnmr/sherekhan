@@ -92,6 +92,36 @@ def test_invalid_configs_give_one_line_error():
             assert 'Traceback' not in combined, (label, combined)
 
 
+def test_deeply_nested_config_is_one_error_line():
+    deep = '[' * 100000 + ']' * 100000
+    conf = json.dumps(_base_conf())
+    with tempfile.TemporaryDirectory() as d:
+        for text in (deep, conf[:-1] + ', "comments": ' + deep + '}'):
+            r = _run([_write_conf(d, text)], d)
+            assert r.returncode == 1, (r.returncode, r.stderr[-300:])
+            assert r.stderr.count('\n') == 1 and 'nested too deeply' in r.stderr, r.stderr[-300:]
+
+
+def test_two_files_at_one_field_are_logged_once_each():
+    with tempfile.TemporaryDirectory() as d:
+        with open(DATA) as src:
+            text = src.read()
+        paths = [os.path.join(d, name) for name in ('a.dat', 'b.dat')]
+        for path in paths:
+            with open(path, 'w') as dst:
+                dst.write(text)
+        r = _run([_write_conf(d, _base_conf(datasets=paths, model='Meiboom', residues=[]))], d)
+        assert r.returncode == 0, r.stderr
+        with open(os.path.join(d, 'cli_case.log')) as f:
+            log = f.read()
+        data = log.split('Dataset(s):')[1].split('Exchange regime')[0]
+        rows = [ln for ln in data.splitlines() if len(ln.split()) == 4 and ln.split()[0] != 'Field,'
+                and not ln.startswith('#')]
+        assert len(rows) == 2 * 5 * 11, len(rows)
+        table = [ln for ln in log.splitlines() if ln.strip().startswith('K1f:')]
+        assert table[0].count('+-') == 3, table   # phi and one R2_0 per file
+
+
 def test_overflowing_number_is_invalid_config():
     huge = int('1' + '0' * 400)
     conf = _base_conf(init={'mode': 'values', 'kex': huge, 'pB': 0.05, 'csd': 1.0})

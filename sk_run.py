@@ -179,9 +179,11 @@ def run(config_path: str, quiet: bool):
     with open(config_path) as configFile:
         try:
             conf = json.load(configFile)
+            _check_config(conf, config_path)
         except json.JSONDecodeError as exc:
             raise ValueError('config %s: invalid JSON: %s' % (config_path, exc))
-    _check_config(conf, config_path)
+        except RecursionError:
+            raise ValueError('config %s: nested too deeply' % config_path)
     conf_dir = os.path.dirname(os.path.abspath(config_path))
 
     logDir = os.path.dirname(conf['Project Name'] + '.log') or '.'

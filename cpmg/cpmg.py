@@ -45,6 +45,8 @@ class DispersionCurve:
         Experimentally measured effective R2 relaxation rates in s^-1.
     R2stddev : list of float
         Standard deviations of the measured R2 values in s^-1.
+    dataset  : int
+        Index of the source file in CPMGDataSet.fields / tcps.
     exchange : str
         Exchange regime label (e.g. 'fast', 'slow', 'undef').
     """
@@ -55,6 +57,7 @@ class DispersionCurve:
         self.v = []         # Hz   — CPMG pulsing frequencies
         self.R2exp = []     # 1/s  — measured effective R2
         self.R2stddev = []  # 1/s  — experimental uncertainties
+        self.dataset = 0    # index of the source file
 
         self.exchange = 'undef'  # exchange regime, set later by model selection
 
@@ -191,6 +194,7 @@ class CPMGDataSet:
                 dc = DispersionCurve()
                 dc.field = currentField
                 dc.tcp = currentTcp
+                dc.dataset = len(self.fields)
                 continue
 
             if dc is None:

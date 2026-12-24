@@ -12,6 +12,7 @@ import platform
 import numpy as np
 from numpy import array, sqrt, pi, dot, real, log, sin, sinh, cos, cosh, exp, zeros, sort, tanh, isfinite
 from . import models
+from .analysis import INFLUENTIAL_Z
 
 
 
@@ -110,8 +111,8 @@ def log_buffer(m, config_path=None):
                     va     = array(dspCurve.v)
                     R2_calc = calc_r2(m, r, dspCurve, R2_0, va)
 
-                    # Only print the row for the field being reported
-                    if dspCurve.field == m.dataset.fields[fi]:
+                    # Only print the rows of the file being reported
+                    if dspCurve.dataset == fi:
                         for j in range(0, len(dspCurve.v)):
                             buf += '%8.3f %12.3f %12.3f %12.3f\n' % (
                                 dspCurve.v[j], dspCurve.R2exp[j],
@@ -156,10 +157,10 @@ def log_buffer(m, config_path=None):
     for r in m.dataset.rsds:
         if r.active:
             buf += '%5s: %8.3f +- %8.3f' % (r.label, r.dd, r.dd_std)
-            for cf in m.dataset.fields:
+            for fi in range(0, len(m.dataset.fields)):
                 flag = False
                 for i in range(0, len(r.dspCurves)):
-                    if r.dspCurves[i].field == cf:
+                    if r.dspCurves[i].dataset == fi:
                         buf += '    %8.3f' % r.R2_0[i]
                         buf += ' +- %8.3f' % r.R2_0_std[i]
                         flag = True
@@ -189,6 +190,8 @@ def report_all_values(m):
           ],
           ...  # residue 1, 2, ...
         ]
+
+    Records of a residue excluded from the fit also have 'excluded': True.
 
     Returns:
         list: Nested list suitable for JSON serialisation via json.dumps().
@@ -247,6 +250,9 @@ def report_all_values(m):
                     'field':     dspCurve.field,
                     'label':     r.label
                 })
+            if not r.active:
+                # dd / phi, r20 and r2_clc are starting guesses, not fitted
+                all_data[-1][-1]['excluded'] = True
 
     return all_data
 
@@ -338,12 +344,12 @@ def jackknife_report(jk):
     buf += 'Per-residue influence (delta_kex = kex_full - kex_without_residue):\n'
     buf += '%6s %14s %14s %10s\n' % ('resId', 'kex(-res)', 'delta_kex', '|z|')
     for d in jk['per_residue']:
-        z = abs(d['delta_kex']) / jk['se'] if jk['se'] > 0 else float('nan')
-        flag = '  *' if (jk['se'] > 0 and abs(d['delta_kex']) > 2.0 * jk['se']) else ''
         buf += '%6s %14.3f %14.3f %10.2f%s\n' % (
-            d['label'], d['kex_drop'], d['delta_kex'], z, flag)
+            d['label'], d['kex_drop'], d['delta_kex'], d['influence_z'],
+            '  *' if d['influential'] else '')
     buf += '---\n'
-    buf += '(* = influential: dropping this residue shifts kex by > 2 jackknife SE)\n'
+    buf += '|z| = |delta_kex| / (shift expected from noise when the residue is dropped)\n'
+    buf += '(* = influential: |z| > %g)\n' % INFLUENTIAL_Z
     buf += 'The global fit is robust when no residue is flagged and the '
     buf += 'relative SE is small.\n'
     buf += '========\n'

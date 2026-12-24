@@ -7,12 +7,17 @@ then checks the invariants of compareModelsAIC() and jackknifeGlobal().
 Run directly: `python3 test/test_globalfit.py` (asserts, no framework).
 Requires numpy/scipy/matplotlib (same deps as the fitting code).
 """
+import contextlib
+import io
 import math
 import os
 import sys
 
+import numpy as np
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
+from cpmg.cpmg import DispersionCurve, Residue
 from cpmg.model_2state import CPMG_model
 
 
@@ -159,7 +164,6 @@ def test_jackknife_undefined_when_a_drop_leaves_too_few_points():
         _keep_points(dataset.rsds[1], 2)
 
     m = _build_fitted_model('Matrix', two_residues)
-    m._refresh_global_stats()   # chi2 at the solution, not at leastsq's last trial
     before = (m.kAB, m.kBA, m.chi2, m.npar)
     assert m.jackknifeGlobal() is None
     assert (m.kAB, m.kBA, m.npar) == (before[0], before[1], before[3])
@@ -207,6 +211,121 @@ def test_excluded_residue_is_converted_to_phi():
     assert [d['r2_clc'] for d in records] == curves
 
 
+NU = [50., 100., 200., 300., 400., 500., 600., 700., 800., 900., 1000.]
+
+
+def _synthetic(model, kexs, pB, csds, seed=1, noise=0.02):
+    """Two-field data from the exact Matrix model: one residue per (kex, csd)."""
+    rng = np.random.default_rng(seed)
+    m = CPMG_model()
+    m.model, m.dataset.exchange = model, 'slow'
+    m.dataset.fields, m.dataset.tcps = [60., 90.], [0.04, 0.04]
+    for i, (kex, csd) in enumerate(zip(kexs, csds)):
+        r = Residue()
+        r.label = 'R%d' % i
+        for k, field in enumerate(m.dataset.fields):
+            dsp = DispersionCurve()
+            dsp.field, dsp.tcp, dsp.dataset, dsp.v = field, 0.04, k, list(NU)
+            ideal = [m.R2_clc_matrix(pB * kex, (1 - pB) * kex, csd * 2 * np.pi * field, 20., v, 0.04)
+                     for v in NU]
+            dsp.R2stddev = [noise * y for y in ideal]
+            dsp.R2exp = [y + s * rng.standard_normal() for y, s in zip(ideal, dsp.R2stddev)]
+            r.dspCurves.append(dsp)
+        m.dataset.rsds.append(r)
+    return m
+
+
+def _guess_and_fit(m):
+    """Fit from the grid guess; return what was written to stderr."""
+    err = io.StringIO()
+    with contextlib.redirect_stderr(err):
+        m.initGuessAll()
+        m.init_R2_0()
+        m.fit()
+    return err.getvalue()
+
+
+def test_fit_leaves_a_wrong_local_minimum():
+    """Used to end silently at kex ~100 with chi2/dof ~39 (London) and ~6 (Matrix)."""
+    m = _synthetic('London', [1000.] * 3, 0.1, [2., 3., 4.])
+    _guess_and_fit(m)
+    assert m.chi2 / m.dof < 2, m.chi2 / m.dof
+    assert abs(m.kAB + m.kBA - 1000.) < 100., m.kAB + m.kBA
+
+    m = _synthetic('Matrix', [700.], 0.06, [2.5])
+    _guess_and_fit(m)
+    assert m.chi2 / m.dof < 2, m.chi2 / m.dof
+    assert abs(m.kAB + m.kBA - 700.) < 150., m.kAB + m.kBA
+
+
+def test_london_overflow_during_the_fit_is_not_fatal():
+    """A trial step to a huge negative rate used to raise LinAlgError."""
+    for seed in range(4):
+        m = _synthetic('London', [6000.] * 3, 0.03, [.5, .8, 1.2], seed=seed)
+        _guess_and_fit(m)
+        assert math.isfinite(m.chi2) and m.chi2 / m.dof < 2, (seed, m.chi2)
+        assert m.kAB > 0 and m.kBA > 0, (seed, m.kAB, m.kBA)
+
+
+def test_london_fit_from_zero_csd():
+    """csd = 0 is a stationary point of chi2; an explicit start there must not diverge."""
+    m = CPMG_model()
+    for field in (60, 90):
+        m.dataset.addField(os.path.join(HERE, 'slow', 'in', 'slow-synth-%d.dat' % field))
+    m.dataset.exchange, m.model = 'slow', 'London'
+    m.kAB, m.kBA = 20., 980.
+    m.init_dd(0.)
+    m.init_R2_0()
+    m.fit()
+    assert m.chi2 / m.dof < 2, m.chi2 / m.dof
+    assert abs(m.kAB + m.kBA - 1069.81) < 1., m.kAB + m.kBA
+
+
+def test_poor_fit_warns_on_stderr():
+    m = _synthetic('Matrix', [1000., 1000., 1000., 2500.], 0.1, [2., 2.5, 3., 3.5], noise=0.01)
+    lines = _guess_and_fit(m).splitlines()
+    assert len([ln for ln in lines if ln.startswith('Warning: poor fit (chi2/dof=')]) == 1, lines
+
+    m = _synthetic('Matrix', [1000.] * 4, 0.1, [2., 2.5, 3., 3.5], noise=0.01)
+    assert 'poor' not in _guess_and_fit(m)
+
+
+def test_influential_flag_finds_outliers_only():
+    def flagged(kexs):
+        m = _synthetic('Matrix', kexs, 0.1, [2., 2.5, 3., 3.5, 2.2, 2.8], noise=0.01)
+        with contextlib.redirect_stderr(io.StringIO()):
+            _guess_and_fit(m)
+            jk = m.jackknifeGlobal()
+        assert all(type(d['influential']) is bool for d in jk['per_residue'])
+        return [d['label'] for d in jk['per_residue'] if d['influential']]
+
+    assert flagged([1000.] * 6) == []
+    assert flagged([1000.] * 5 + [2500.]) == ['R5']
+
+
+def test_chi2_after_fit_is_the_value_at_the_solution():
+    """leastsq may end on a rejected trial step; chi2 used to be that step's value."""
+    for model, kex, csds in (('Meiboom', 300., [.3, .5]), ('Matrix', 8000., [1., 2.]),
+                             ('London', 6000., [.5, .8])):
+        for seed in range(6):
+            m = _synthetic(model, [kex] * 2, .05, csds, seed=seed)
+            _keep_points(m.dataset.rsds[1], 3)
+            _guess_and_fit(m)
+            chi2 = m.chi2
+            residuals = m.errFunc(m._build_p0_current())
+            assert chi2 == float(np.dot(residuals, residuals)), (model, seed, chi2, m.chi2)
+
+
+def test_excluded_residue_is_marked():
+    def exclude_first(dataset):
+        dataset.rsds[0].active = False
+
+    m = _build_fitted_model('Meiboom', exclude_first)
+    first, *others = m.reportAllValues()
+    assert all(rec['excluded'] is True for rec in first)
+    assert all('excluded' not in rec for records in others for rec in records)
+
+
 if __name__ == '__main__':
     test_per_residue_partition()
     test_global_stats_restored()
@@ -219,4 +338,11 @@ if __name__ == '__main__':
     test_comparison_uses_aic_when_no_aicc_is_defined()
     test_single_residue_is_never_preferred_individual()
     test_excluded_residue_is_converted_to_phi()
+    test_fit_leaves_a_wrong_local_minimum()
+    test_london_overflow_during_the_fit_is_not_fatal()
+    test_london_fit_from_zero_csd()
+    test_poor_fit_warns_on_stderr()
+    test_influential_flag_finds_outliers_only()
+    test_chi2_after_fit_is_the_value_at_the_solution()
+    test_excluded_residue_is_marked()
     print('test_globalfit: OK')

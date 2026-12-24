@@ -15,7 +15,8 @@ individuals with 100% precision at every N (even N=4, where 4 of 6 residues are
 individuals and heavily contaminate the shared kex). Removing them restores a
 clean global fit (jackknife relative SE ≤ ~3%, kex ≈ 1000). Takeaway: the binary
 `preferred` flag saturates under contamination; the **`chi2_global` magnitude**
-is the robust individual detector.
+is the robust individual detector. The jackknife's `influential` flag also marks
+exactly the true individuals in `m1`..`m4` (the closest call is R4 in `m4`, z = 3.0).
 
 ## Family B — data best described by K separate global fits
 

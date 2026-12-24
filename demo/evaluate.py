@@ -78,20 +78,8 @@ def evaluate(name):
     se = jk['se']
     print('jackknife: kex_full=%s  SE=%s  (rel %s)  bias=%s' % (
         fmt(jk['kex_full'], '.1f'), fmt(se, '.1f'), pct(relse(jk)), fmt(jk['bias'], '.1f')))
-    # Residues with a null delta_kex are listed separately; the influential
-    # line must not claim 'none' while any residue is n/a.
-    na_infl = [p['label'] for p in jk['per_residue'] if p['delta_kex'] is None]
-    flagged = [p['label'] for p in jk['per_residue']
-               if p['delta_kex'] is not None and se is not None
-               and abs(p['delta_kex']) > 2 * se]
-    if se is None:
-        print('jackknife influence: skipped: n/a (se unavailable)')
-        print('flagged: skipped: n/a (se unavailable)')
-    elif na_infl:
-        print('jackknife influence: skipped: n/a (delta_kex unavailable for %s)' % ', '.join(na_infl))
-        print('flagged: %s' % (', '.join(flagged) or 'none'))
-    else:
-        print('jackknife influential (|delta_kex| > 2 SE): %s' % (', '.join(flagged) or 'none'))
+    print('jackknife influential: %s' % (
+        ', '.join(p['label'] for p in jk['per_residue'] if p['influential']) or 'none'))
 
     exp = EXPECT[name]
     print('-' * 78)

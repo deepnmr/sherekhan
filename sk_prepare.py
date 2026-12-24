@@ -39,6 +39,7 @@ from sys import stderr
 from json import dumps
 from cpmg import __version__
 from cpmg.model_2state import CPMG_model
+from cpmg.models import _echo_count
 
 
 class _UsageParser(argparse.ArgumentParser):
@@ -103,6 +104,20 @@ def _build_config(datfiles):
     # Build the per-residue list (name, alpha, active flag)
     rdlist = m2.dataset.getResidues()
     newDict['residues'] = rdlist
+
+    # -----------------------------------------------------------------------
+    # sk-run refuses active residues with a fractional number of CPMG cycles
+    # -----------------------------------------------------------------------
+    for r in m2.dataset.rsds:
+        for dc in r.dspCurves:
+            try:
+                for v in dc.v:
+                    _echo_count(dc.tcp, v)
+            except ValueError as exc:
+                problem = '%s: residue %s: %s' % (expList[dc.dataset], r.label, exc)
+                if r.active:
+                    raise ValueError(problem)
+                stderr.write('Warning: %s; sk-run will refuse this residue if it is turned on\n' % problem)
 
     # -----------------------------------------------------------------------
     # Print the JSON config to stdout

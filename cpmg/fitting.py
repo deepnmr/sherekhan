@@ -14,8 +14,14 @@ import sys
 import numpy as np
 from numpy import array, sqrt, pi, dot, real, log, sin, sinh, cos, cosh, exp, zeros, sort, tanh, isfinite
 from scipy.optimize import leastsq
+from scipy.special import chdtrc
 
 from .models import _echo_count
+
+# Coarse parameter grid used to find starting points
+KEX_GRID = [100.0, 500.0, 1000.0, 2000.0, 4000.0, 10000.0]  # s^-1
+PB_GRID  = [0.05, 0.1, 0.2, 0.4]
+CSD_GRID = [0.1, 0.5, 1.0, 2.0, 4.0, 10.0]                  # ppm
 
 
 class UnderdeterminedFitError(ValueError):
@@ -28,6 +34,17 @@ def _warn_if_not_converged(out):
         msg = ' '.join(str(out[3]).split())
         print('Warning: optimizer did not converge (ier=%d): %s' % (out[4], msg),
               file=sys.stderr)
+
+
+def is_poor_fit(chi2, dof):
+    """True when chi2/dof > 2 and noise alone would give such a chi2 in < 0.1 % of fits."""
+    return bool(dof > 0 and chi2 > 2.0 * dof and chdtrc(dof, chi2) < 1e-3)
+
+
+def warn_poor_fit(what, detail):
+    """Print the one-line stderr warning for a fit that does not describe the data."""
+    print('Warning: poor %s (%s): the model does not describe the data within its errors, '
+          'so the parameters may be wrong' % (what, detail), file=sys.stderr)
 
 
 def init_dd(m, dd_AB):
@@ -325,15 +342,118 @@ def err_func(m, p):
     return R2_residuals
 
 
-def fit(m):
+def grid_starts(m):
+    """Starting points for the active residues, one per kex grid value, best first.
+
+    A residue's dd and R2_0 affect only its own curves, so for each (kex, pB)
+    every residue gets the csd that suits it best, and R2_0, which is additive
+    in all three models, is solved for directly.
+
+    Returns:
+        list of np.ndarray: parameter vectors ready to pass to errFunc.
+    """
+    active = [r for r in m.dataset.rsds if r.active]
+    starts = []
+    for kex in KEX_GRID:
+        candidates = []
+        for pB in PB_GRID:
+            best = [(float('inf'), None)] * len(active)   # per residue: (chi2, [dd, R2_0...])
+            for csd in CSD_GRID:
+                p0 = build_grid_p0(m, kex, pB, csd, R2_0=0.0)
+                dd = p0[1 if m.model == 'Meiboom' else 2]
+                residuals = err_func(m, p0)
+                start = 0
+                for i, r in enumerate(active):
+                    chi2 = 0.0
+                    local = [dd]
+                    for dsp in r.dspCurves:
+                        weight = 1.0 / dsp.R2stddev_arr
+                        res = residuals[start:start + len(weight)]
+                        start += len(weight)
+                        r2_0 = np.dot(res, weight) / np.dot(weight, weight)
+                        chi2 += float(np.sum((res - r2_0 * weight) ** 2))
+                        local.append(r2_0)
+                    if chi2 < best[i][0]:
+                        best[i] = (chi2, local)
+            exchange = [kex] if m.model == 'Meiboom' else [pB * kex, kex - pB * kex]
+            candidates.append((sum(chi2 for chi2, _ in best),
+                               exchange + [value for _, local in best for value in local]))
+        starts.append(min(candidates))
+    return [np.array(p0) for _, p0 in sorted(starts)]
+
+
+def solve(m, p0, refit=False):
+    """Least-squares solution for the active residues.
+
+    chi2 has local minima, and leastsq can step to rates where the model
+    overflows, so the fit is repeated from grid_starts().  The solution from p0
+    is kept unless a restart lowers chi2 by more than 10 times the reduced
+    chi2; a smaller gain is within the noise and does not tell two minima apart.
+    If p0 gave no solution with positive rates, the lowest chi2 wins.
+
+    Args:
+        p0    (list): Starting parameter vector.
+        refit (bool): p0 already is the solution of a larger data set, so
+                      restart only when the fit from p0 is poor.
+
+    Returns:
+        tuple: (leastsq full output, chi2 at the solution).
+
+    Raises:
+        ValueError: when no starting point leads to a solution.
+    """
+    n_rates = 1 if m.model == 'Meiboom' else 2
+    dof = m._n_residuals - len(p0)
+
+    def run(residuals, start):
+        out = leastsq(residuals, x0=start, full_output=1)
+        # leastsq's own fvec can belong to a rejected last step
+        verbose, m.verbose = m.verbose, False
+        fvec = residuals(out[0])
+        m.verbose = verbose
+        return out, float(np.dot(fvec, fvec))
+
+    def bounded_residuals(p):
+        try:
+            return m.errFunc(p)
+        except np.linalg.LinAlgError:
+            return np.full(m._n_residuals, 1e10)   # leastsq rejects the step
+
+    try:
+        best, chi2 = run(m.errFunc, p0)
+    except np.linalg.LinAlgError:     # the model overflowed at a trial step
+        best, chi2 = None, float('inf')
+    if best is None or (dof > 0 and (not refit or is_poor_fit(chi2, dof))):
+        verbose, m.verbose = m.verbose, False
+        with np.errstate(all='ignore'):   # restarts may pass through overflow
+            restarts = [run(bounded_residuals, start) for start in grid_starts(m)]
+        m.verbose = verbose
+        restarts = [(out, c) for out, c in restarts
+                    if isfinite(c) and min(out[0][:n_rates]) > 0]
+        if restarts:
+            out, c = min(restarts, key=lambda restart: restart[1])
+            valid = best is not None and min(best[0][:n_rates]) > 0
+            if c < chi2 and (not valid or chi2 - c > 10.0 * c / dof):
+                best, chi2 = out, c
+    if best is None:
+        raise ValueError('the %s model could not be fitted from any starting point' % m.model)
+    _warn_if_not_converged(best)
+    return best, chi2
+
+
+def fit(m, refit=False):
     """Run nonlinear least-squares fitting for all active residues.
 
-    Builds the initial parameter vector, calls scipy.optimize.leastsq,
-    and updates the global exchange-rate parameters (kAB / kBA / kex) and
-    per-residue local parameters (dd, R2_0) in place.
+    Builds the initial parameter vector, calls solve(), and updates the
+    global exchange-rate parameters (kAB / kBA / kex) and per-residue local
+    parameters (dd, R2_0) in place.
 
     If the covariance matrix is None (singular fit), standard deviations
     are set to zero and a warning is printed.
+
+    Args:
+        refit (bool): leave-one-out refit from the full solution, see solve();
+                      the caller reports a poor fit.
 
     Raises:
         ValueError: when no residue is active.
@@ -346,8 +466,9 @@ def fit(m):
     # Cache numpy arrays so errFunc can use pre-allocated v_arr, R2exp_arr, R2stddev_arr
     cache_arrays(m)
 
-    # Invalidate the leave-one-out cache: a new global solution changes it.
+    # Invalidate the sub-fit caches: a new global solution changes them.
     m._loo_cache = None
+    m._individual_cache = None
 
     # --- Build initial parameter vector p0 ---
     p0 = []
@@ -366,12 +487,17 @@ def fit(m):
     # --- Perform optimisation ---
     if m.verbose:
         print(p0)
-    out = leastsq(m.errFunc, x0=p0, full_output=1)
+    out, m.chi2 = solve(m, p0, refit)
+    m.npar = len(p0)
+    m.nvar = m._n_residuals
+    m.dof  = m.nvar - m.npar
+
+    if not refit and is_poor_fit(m.chi2, m.dof):
+        warn_poor_fit('fit', 'chi2/dof=%.1f' % (m.chi2 / m.dof))
 
     p1    = out[0]  # solution vector
     covar = out[1]  # covariance matrix (None when fit is singular)
     m.covar = covar
-    _warn_if_not_converged(out)
 
     if covar is None:
         print('Warning: covariance matrix is None (fit may be singular). '
@@ -411,7 +537,7 @@ def build_p0_current(m):
     return p0
 
 
-def build_grid_p0(m, kex_val, pB_val, csd_val):
+def build_grid_p0(m, kex_val, pB_val, csd_val, R2_0=None):
     """Build a parameter vector for a grid search point without modifying state.
 
     Constructs the full parameter vector [global_params, dd_r0, R2_0_r0_f0, ...]
@@ -422,6 +548,7 @@ def build_grid_p0(m, kex_val, pB_val, csd_val):
         kex_val (float): Total exchange rate for this grid point (s^-1).
         pB_val  (float): Minor-state population for this grid point.
         csd_val (float): Chemical shift difference (ppm) for this grid point.
+        R2_0    (float): Value for every R2_0; None uses each residue's current ones.
 
     Returns:
         np.ndarray: Parameter vector ready to pass to errFunc.
@@ -441,7 +568,7 @@ def build_grid_p0(m, kex_val, pB_val, csd_val):
         if r.active:
             p0.append(dd)
             for r2_0 in r.R2_0:
-                p0.append(r2_0)
+                p0.append(r2_0 if R2_0 is None else R2_0)
     return np.array(p0)
 
 
@@ -458,10 +585,7 @@ def init_guess_all(m):
     Sets m.kAB / m.kBA (or m.kex) and per-residue dd to the
     best-guess values, and initialises R2_0 from the data.
     """
-    # Coarse parameter grids for the global search
-    kex = [100.0, 500.0, 1000.0, 2000.0, 4000.0, 10000.0]
-    pB  = [0.05, 0.1, 0.2, 0.4]
-    csd = [0.1, 0.5, 1.0, 2.0, 4.0, 10.0]
+    kex, pB, csd = KEX_GRID, PB_GRID, CSD_GRID
 
     # Cache numpy arrays once before the grid-search loop
     cache_arrays(m)
