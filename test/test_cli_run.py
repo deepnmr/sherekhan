@@ -93,7 +93,7 @@ def test_invalid_configs_give_one_line_error():
 
 
 def test_deeply_nested_config_is_one_error_line():
-    deep = '[' * 100000 + ']' * 100000
+    deep = '[' * 1000000 + ']' * 1000000
     conf = json.dumps(_base_conf())
     with tempfile.TemporaryDirectory() as d:
         for text in (deep, conf[:-1] + ', "comments": ' + deep + '}'):
